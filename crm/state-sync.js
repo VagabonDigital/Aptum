@@ -1,6 +1,6 @@
 /* Translate the existing CRM view model into individual, versioned database writes. No whole-state database replacement. */
 function createStateSync(store,loaded){
- const students=new Map(loaded.students.map(r=>[r.id,r])), notes=new Map(loaded.notes.map(r=>[r.id,r]));let settings=loaded.settings;
+ const students=new Map(loaded.students.map(r=>[r.id,r])), notes=new Map(loaded.notes.map(r=>[r.id,r]));let settings=loaded.settings, pendingSettingsId=null, interrupted=null;
  const clone=x=>JSON.parse(JSON.stringify(x));
  const prefs=s=>({heroImageUrl:String(s?.heroImageUrl||""),heroImageEnabled:!!s?.heroImageEnabled});
  const profile=s=>({name:String(s.name||""),status:String(s.status||""),module:String(s.module||""),section:String(s.section||""),pinned_note:String(s.pinnedNote||""),coaching_profile:String(s.coachingProfile||""),next_lesson:s.nextLesson??null});
@@ -12,7 +12,7 @@ function createStateSync(store,loaded){
    for(const n of notes.values())if(!n.deleted_at){const arr=byStudent.get(n.student_id)||[];arr.push({id:n.id,body:n.body,archived:n.archived,createdAt:n.lesson_at||n.created_at,editedAt:n.updated_at});byStudent.set(n.student_id,arr);}
    return {students:[...students.values()].filter(s=>!s.deleted_at).map(s=>({id:s.id,name:s.name,status:s.status,module:s.module,section:s.section,pinnedNote:s.pinned_note,coachingProfile:s.coaching_profile,nextLesson:s.next_lesson,createdAt:s.created_at,updatedAt:s.updated_at,notes:(byStudent.get(s.id)||[]).sort((a,b)=>b.createdAt.localeCompare(a.createdAt))})),settings:prefs(settings?.preferences)};
  }
- async function persist(snapshot){
+ async function apply(snapshot){
    const desired=new Map(snapshot.students.map(s=>[s.id,s]));
    // Create parents before notes. Never overwrite records with stale revisions.
    for(const s of desired.values()){
@@ -43,8 +43,27 @@ function createStateSync(store,loaded){
    const preferences=prefs(snapshot.settings);
    if(!equal(preferences,prefs(settings?.preferences))){
      if(settings)settings=await store.update("settings",settings.id,Number(settings.revision),{preferences});
-     else settings=await store.create("settings",{id:crypto.randomUUID(),preferences});
+     else {pendingSettingsId??=crypto.randomUUID();settings=await store.create("settings",{id:pendingSettingsId,preferences});pendingSettingsId=null;}
    }
+ }
+ // Replay the precise interrupted intent before newer edits. Otherwise a
+ // changed field could turn a safe retry into a false conflict or lost edit.
+ function validate(snapshot){
+   for(const s of snapshot.students){
+     const fields=profile(s);
+     if(!fields.name.trim()||fields.name.length>300)throw new Error("Student name must contain 1–300 characters.");
+     for(const n of s.notes||[])if(!noteFields(n).body.trim())throw new Error("Lesson note cannot be empty.");
+   }
+ }
+ async function persist(snapshot){
+   if(interrupted){
+     const prior=interrupted;
+     try{await apply(prior);interrupted=null;}
+     catch(error){if(!store.hasPendingWrites?.())interrupted=null;throw error;}
+   }
+   validate(snapshot);
+   try{await apply(snapshot);}
+   catch(error){if(store.hasPendingWrites?.())interrupted=clone(snapshot);throw error;}
  }
  return {initial:()=>clone(initial()),persist};
 }
