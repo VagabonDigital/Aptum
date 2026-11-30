@@ -5,6 +5,21 @@ const $=id=>document.getElementById(id);
 let recovery,records,items=[],versions=[],busy=false,authorised=false,selectionEpoch=0;
 const mobile=innerWidth<=768||/Mobi|Android|iPhone|iPad/i.test(navigator.userAgent);
 function status(text){$("status").textContent=text;}
+function confirmRestore(title,description){
+ const dialog=$("restoreDialog");
+ if(dialog.open)return Promise.resolve(false);
+ $("restoreDialogTitle").textContent=title;
+ $("restoreDialogDescription").textContent=description;
+ dialog.returnValue="cancel";
+ return new Promise(resolve=>{
+  dialog.addEventListener("close",()=>resolve(dialog.returnValue==="restore"&&authorised),{once:true});
+  dialog.showModal();
+ });
+}
+$("restoreCancel").addEventListener("click",()=>$("restoreDialog").close("cancel"));
+$("restoreConfirm").addEventListener("click",()=>$("restoreDialog").close("restore"));
+$("restoreDialog").addEventListener("cancel",event=>{event.preventDefault();$("restoreDialog").close("cancel");});
+
 function option(value,label){const o=document.createElement("option");o.value=value;o.textContent=label;return o;}
 function stamp(value){return value?new Date(value).toLocaleString("en-GB"):"—";}
 function snippet(value){return String(value||"").replace(/\s+/g," ").slice(0,90);}
@@ -69,20 +84,20 @@ $("version").addEventListener("change",renderVersion);
 $("refresh").addEventListener("click",()=>run(()=>refresh()));
 $("restoreDeleted").addEventListener("click",()=>run(async()=>{
  const item=current();if(mobile||!item||!item.row.deleted_at||item.parentDeleted)return;
- if(!confirm("Restore this deleted record?"))return;
+ if(!await confirmRestore("Restore deleted record?","This record will return to your CRM. Its revision history will be preserved.")||!authorised)return;
  await recovery.restoreDeleted(item.kind,item.row.id,Number(item.row.revision));
  status("Restored. Refreshing…");await refresh("Record restored. A new revision has been saved.");
 }));
 $("restoreVersion").addEventListener("click",()=>run(async()=>{
  const item=current(),v=selectedVersion();if(mobile||!item||!v||item.row.deleted_at||item.parentDeleted||Number(v.revision)>=Number(item.row.revision))return;
- if(!confirm("Restore revision "+v.revision+"? The current version will remain in history."))return;
+ if(!await confirmRestore("Restore revision "+v.revision+"?","The selected version will become the current record. All subsequent versions remain in history.")||!authorised)return;
  await recovery.restoreVersion(item.kind,item.row.id,Number(item.row.revision),Number(v.revision));
  status("Restored. Refreshing…");await refresh("Earlier version restored as a new revision.");
 }));
 async function boot(){
  try{
   const {auth,client}=initialiseCrmAuth(window.supabase);
-  client.auth.onAuthStateChange(event=>{if(event==="SIGNED_OUT"){authorised=false;selectionEpoch++;items=[];versions=[];records=null;$("panel").hidden=true;$("record").replaceChildren();$("version").replaceChildren();$("preview").textContent="";status("Session ended. Return to CRM to sign in.");}});
+  client.auth.onAuthStateChange(event=>{if(event==="SIGNED_OUT"){authorised=false;if($("restoreDialog").open)$("restoreDialog").close("cancel");selectionEpoch++;items=[];versions=[];records=null;$("panel").hidden=true;$("record").replaceChildren();$("version").replaceChildren();$("preview").textContent="";status("Session ended. Return to CRM to sign in.");}});
   const result=await auth.verifyOwner();if(result.state!=="ready"){status("Sign in through the CRM before using recovery.");return;}
   recovery=createRecovery(createCrmStore(client,result.userId));authorised=true;$("panel").hidden=false;await run(()=>refresh());
  }catch{status("Secure recovery could not be opened. Return to the CRM and try again.");}
