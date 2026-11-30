@@ -2686,7 +2686,9 @@ Full summary:
         || (document.getElementById('coachingProfileEditWrap').classList.contains('visible') && document.getElementById('coachingProfile').value!==s.coachingProfile)
         || (document.getElementById('noteEditModal').classList.contains('open') && document.getElementById('editNoteBody').value!==((s.notes||[]).find(n=>n.id===document.getElementById('editNoteId').value)?.body||''));
     }
-    function unsaved(){return pendingWrites()||drafts.size>0||editorDirty();}
+    function unsaved(){return pendingWrites()||editorDirty();}
+    function activeDraft(id){const d=drafts.get(id);return d&&!d.submitted&&d.body.trim()?d:null;}
+    function hasActiveDrafts(){return [...drafts.keys()].some(id=>!!activeDraft(id));}
     window.addEventListener('beforeunload',event=>{if(unsaved()){event.preventDefault();event.returnValue='';}});
     window.addEventListener('offline',()=>{if(pendingWrites())setSyncState('failed','Offline · not saved');});
     window.addEventListener('online',()=>{if(ready&&pendingWrites()&&lastSaveError?.code!=='conflict')retrySave();});
@@ -2748,7 +2750,7 @@ Full summary:
 
     /* ── DATA PERSISTENCE ───────────────────────────────────── */
     function idleStatus(){
-      setSyncState(drafts.size?'draft':'saved',drafts.size?'Unsaved lesson draft':undefined);
+      setSyncState('saved',hasActiveDrafts()?'Cloud saved · lesson draft':undefined);
     }
     function scheduleSave(delay=0){
       if(!ready||isMobile)return;
@@ -2779,7 +2781,7 @@ Full summary:
       setSyncState('saving');
       try{
         while(ready&&generation!==confirmedGeneration){
-          const version=generation, snapshot=JSON.parse(JSON.stringify(state));
+          const version=generation, snapshot=JSON.parse(JSON.stringify({...state,drafts:Object.fromEntries(drafts)}));
           await stateSync.persist(snapshot);
           confirmedGeneration=version;
         }
@@ -3166,10 +3168,10 @@ Full summary:
       renderLessonNotes(s);
 
       // Restore draft
-      const draft = drafts.get(id);
+      const draft = activeDraft(id);
       if (draft) {
         expandNoteEditor();
-        document.getElementById('noteInput').value = draft;
+        document.getElementById('noteInput').value = draft.body;
       } else {
         collapseNoteEditor();
       }
@@ -3483,11 +3485,13 @@ Full summary:
       if (isMobile) return;
       const s = getStudent(currentStudentId);
       if (!s) return;
+      if(pendingWrites()){showToast('Confirm pending cloud saves before deleting a student.','warning');return;}
       openConfirm(
         'Delete Student',
         `Move "${s.name}" to deleted records?`,
         'The student and all notes remain recoverable in the database.',
         () => {
+          if(pendingWrites()){showToast("Confirm pending cloud saves before deleting a student.","warning");return;}
           drafts.delete(s.id);
           state.students = state.students.filter(x => x.id !== s.id);
           saveData(true);
@@ -3682,8 +3686,9 @@ Full summary:
 
     function cancelNoteEditor() {
       const s = getStudent(currentStudentId);
-      if (s) drafts.delete(s.id);
-      if(!pendingWrites()&&!saveBlocked)idleStatus();
+      if(!ready||isMobile)return;
+      const d=s&&activeDraft(s.id);
+      if(d){if(!confirm("Discard this saved lesson draft?"))return;drafts.set(s.id,{...d,body:""});scheduleSave();}
       collapseNoteEditor();
     }
 
@@ -3694,13 +3699,12 @@ Full summary:
     function noteDraftChanged() {
       const s = getStudent(currentStudentId);
       if (!s) return;
-      const val = document.getElementById('noteInput').value;
-      if (val.trim()) {
-        drafts.set(s.id,val);
-      } else {
-        drafts.delete(s.id);
-      }
-      if(!pendingWrites()&&!saveBlocked)idleStatus();
+      if(!ready||isMobile)return;
+      const val=document.getElementById('noteInput').value, prior=drafts.get(s.id);
+      if(!val.trim()&&(!prior||prior.submitted))return;
+      const d=prior&&!prior.submitted&&prior.body.trim()?prior:{noteId:crypto.randomUUID(),lessonAt:new Date().toISOString()};
+      drafts.set(s.id,{...d,body:val});
+      scheduleSave(500);
     }
 
     function insertTemplate() {
@@ -3718,12 +3722,15 @@ Full summary:
       const body = document.getElementById('noteInput').value.trim();
       if (!body) { showToast('Note is empty', 'warning'); return; }
 
+      if(!ready)return;
+      const d=activeDraft(s.id)||{noteId:crypto.randomUUID(),lessonAt:new Date().toISOString(),body};
       const note = {
-        id: crypto.randomUUID(),
-        createdAt: new Date().toISOString(),
-        body: body,
-        archived: false,
+        id:d.noteId,
+        createdAt:d.lessonAt,
+        body:body,
+        archived:false,
       };
+      if((s.notes||[]).some(n=>n.id===note.id)){showToast('This draft is already submitted. Preserve your changes before reloading.','warning');return;}
       if (!s.notes) s.notes = [];
       s.notes.unshift(note);
 
@@ -3740,8 +3747,8 @@ Full summary:
         }
       }
 
-      // Clear draft
-      drafts.delete(s.id);
+      // Preserve the draft until the note has been confirmed by Supabase.
+      drafts.set(s.id,{...d,body,submitted:true});
       saveData(true);
       collapseNoteEditor();
       renderLessonNotes(s);
@@ -4125,7 +4132,7 @@ Full summary:
         const store=createCrmStore(crmClient,result.userId);
         const loaded=await store.load();
         stateSync=createStateSync(store,loaded);
-        state=stateSync.initial();ownerId=result.userId;
+        state=stateSync.initial();for(const [id,d] of stateSync.initialDrafts())drafts.set(id,d);ownerId=result.userId;
         initModuleDropdown();initSectionDropdown();populateNextLessonStartTimes();detectMobile();renderStudentGrid();renderHeroScreensaver();renderNextUpCard();
         document.getElementById('topbarProfileNav').classList.remove('visible');updatePreviewCard(null,'');
       }
