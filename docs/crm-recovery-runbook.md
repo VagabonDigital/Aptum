@@ -30,3 +30,7 @@ Confirm the first scheduled run and inspect failures promptly. GitHub may delay 
 ## Drafts (snapshot v2)
 
 Drafts are autosaved in the owner-scoped crm_drafts table and included in v2 backups; they are not recorded as per-keystroke revision history. A submitted draft is cleared only after its final note is confirmed; a matching note ID and body suppress duplicate drafts on reload. Unacknowledged keystrokes can still be lost if the tab or device closes; the UI must indicate pending writes. The earlier v1 hash comparison remains valid for that snapshot only. Verify a v2 run and a fresh-project recovery before considering the expanded backup coverage fully tested.
+
+## Release rehearsal — 30 November 2026
+
+The locally decrypted v1 snapshot matched the expected SHA-256 of the database export exactly. An additional rollback-only v2 rehearsal reconstructed all six tables using a newly generated replacement owner UUID, including remapping owner_id within revision snapshots. Counts: 1 owner, 1 student, 1 note, 0 settings, 1 draft, 4 revisions. Exact row comparison and latest revision consistency passed; the original tables were unchanged. This uses temporary tables in the existing project; an actual fresh-project migration/auth/trigger/import and v2 ciphertext decryption remain untested.
