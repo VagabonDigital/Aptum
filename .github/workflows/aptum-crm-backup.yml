@@ -53,12 +53,13 @@ jobs:
           psql "$BACKUP_DSN" -X -qAt -v ON_ERROR_STOP=1 >"$work/snapshot.json" 2>"$work/database-error.log" <<'SQL' || { if grep -qiE "certificate|SSL error|sslrootcert" "$work/database-error.log"; then echo "Database TLS certificate verification failed"; elif grep -qi "password authentication failed" "$work/database-error.log"; then echo "Database password authentication failed"; else echo "Database export failed"; fi; exit 1; }
           begin read only;
           select jsonb_build_object(
-            'format','aptum-crm-snapshot-v1',
+            'format','aptum-crm-snapshot-v2',
             'created_at',statement_timestamp(),
             'owners',(select coalesce(jsonb_agg(to_jsonb(o) order by o.owner_id),'[]'::jsonb) from public.crm_owners o),
             'students',(select coalesce(jsonb_agg(to_jsonb(s) order by s.id),'[]'::jsonb) from public.crm_students s),
             'notes',(select coalesce(jsonb_agg(to_jsonb(n) order by n.id),'[]'::jsonb) from public.crm_notes n),
             'settings',(select coalesce(jsonb_agg(to_jsonb(s) order by s.id),'[]'::jsonb) from public.crm_settings s),
+            'drafts',(select coalesce(jsonb_agg(to_jsonb(d) order by d.id),'[]'::jsonb) from public.crm_drafts d),
             'revisions',(select coalesce(jsonb_agg(to_jsonb(r) order by r.record_type,r.record_id,r.revision),'[]'::jsonb) from public.crm_revisions r)
           ) where current_user='aptum_backup' and current_setting('transaction_read_only') = 'on';
           commit;
@@ -68,13 +69,14 @@ jobs:
           try:
               with open(sys.argv[1],encoding='utf-8') as f:
                   d=json.load(f)
-              assert d['format']=='aptum-crm-snapshot-v1'
-              assert all(isinstance(d[k],list) for k in ('owners','students','notes','settings','revisions'))
+              assert d['format']=='aptum-crm-snapshot-v2'
+              assert all(isinstance(d[k],list) for k in ('owners','students','notes','settings','drafts','revisions'))
               assert len(d['owners'])==1
               owner=d['owners'][0]['owner_id']
               students={r['id'] for r in d['students']}
-              assert all(r['owner_id']==owner for k in ('students','notes','settings','revisions') for r in d[k])
+              assert all(r['owner_id']==owner for k in ('students','notes','settings','drafts','revisions') for r in d[k])
               assert all(n['student_id'] in students for n in d['notes'])
+              assert all(r['id'] in students and isinstance(r['body'],str) and r['revision']>0 for r in d['drafts'])
               revisions={(r['record_type'],r['record_id'],r['revision']) for r in d['revisions']}
               for key,table in [('students','crm_students'),('notes','crm_notes'),('settings','crm_settings')]:
                   assert all((table,r['id'],r['revision']) in revisions for r in d[key])
