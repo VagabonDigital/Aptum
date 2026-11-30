@@ -24,7 +24,6 @@ jobs:
         env:
           BACKUP_DSN: ${{ secrets.APTUM_BACKUP_DSN }}
           PGSSLMODE: verify-full
-          PGSSLROOTCERT: /etc/ssl/certs/ca-certificates.crt
           PGCONNECT_TIMEOUT: 15
           BACKUP_RECIPIENT: ${{ vars.APTUM_BACKUP_RECIPIENT }}
           AWS_ACCESS_KEY_ID: ${{ secrets.APTUM_R2_ACCESS_KEY_ID }}
@@ -45,6 +44,11 @@ jobs:
           case "$R2_ENDPOINT" in https://*.r2.cloudflarestorage.com) ;; *) echo "Unexpected R2 endpoint"; exit 1;; esac
           work="$(mktemp -d)"
           trap 'rm -rf "$work"' EXIT
+          # Public CA certificate: verify fingerprint against dashboard download before trusting.
+          curl --fail --silent --show-error --proto '=https' --max-time 30 -o "$work/supabase-ca.crt" 'https://supabase-downloads.s3-ap-southeast-1.amazonaws.com/prod/ssl/prod-ca-2021.crt'
+          fingerprint="$(openssl x509 -in "$work/supabase-ca.crt" -noout -fingerprint -sha256)"
+          [[ "${fingerprint#*=}" == '80:70:25:AD:50:D4:ED:21:9D:2C:9C:7D:29:9C:00:4F:82:4E:B0:0C:F7:F6:5A:FE:F6:07:D0:7B:72:E6:CA:FA' ]] || { echo 'Supabase CA fingerprint mismatch'; exit 1; }
+          export PGSSLROOTCERT="$work/supabase-ca.crt"
           # One SQL statement gives a consistent MVCC snapshot. Never print plaintext.
           psql "$BACKUP_DSN" -X -qAt -v ON_ERROR_STOP=1 >"$work/snapshot.json" 2>"$work/database-error.log" <<'SQL' || { if grep -qiE "certificate|SSL error|sslrootcert" "$work/database-error.log"; then echo "Database TLS certificate verification failed"; elif grep -qi "password authentication failed" "$work/database-error.log"; then echo "Database password authentication failed"; else echo "Database export failed"; fi; exit 1; }
           begin read only;
