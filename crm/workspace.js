@@ -1275,6 +1275,7 @@ Full summary:
       const student = getStudent(studentId);
       const note = student?.notes?.find(n => n.id === noteId);
       if (!note) return;
+      if(drafts.get(studentId)?.submitted && drafts.get(studentId)?.noteId===noteId && pendingWrites()){showToast('Confirm the note save before deleting it.','warning');return;}
       openConfirm(
         'Delete lesson note?',
         note.archived ? 'Remove this note from the archive?' : 'Remove this note from the lesson history?',
