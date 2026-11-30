@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; script-src 'self' https://cdn.jsdelivr.net; style-src 'unsafe-inline'; connect-src https://jlxisljsttzenjsqmoau.supabase.co; base-uri 'none'; form-action 'none'; object-src 'none'">
+<title>Aptum CRM · Private access check</title>
+<style>
+:root{color-scheme:dark; font-family:system-ui,sans-serif;background:#111820;color:#e8eef4}
+*{box-sizing:border-box} body{margin:0;min-height:100dvh;display:grid;place-items:center;padding:24px}
+main{width:min(100%,420px);padding:32px;border:1px solid #344350;border-radius:16px;background:#19232d}
+.eyebrow{font-size:12px;letter-spacing:.18em;color:#a9b9c8} h1{font-size:27px;margin:12px 0} p{color:#b9c7d4;line-height:1.5}
+label{display:block;font-size:14px;margin-top:18px} input,button{font:inherit;width:100%;padding:12px;border-radius:8px;border:1px solid #536574} input{margin-top:7px;background:#111820;color:inherit} button{margin-top:20px;background:#d0e3f2;color:#13202b;font-weight:650;cursor:pointer} button:disabled{opacity:.5;cursor:wait} [hidden]{display:none!important} #status{min-height:3em;overflow-wrap:anywhere}
+</style>
+<script defer src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.119.2"></script>
+<script type="module" src="./login.js"></script>
+<link rel="icon" type="image/svg+xml"
+    href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 48 48' fill='none'%3E%3Crect width='48' height='48' rx='12' fill='%231C2B4A'/%3E%3Cg transform='translate(4.8 2.2) scale(0.86)'%3E%3Cpath d='M7 36 L17 16 L27 36' stroke='white' stroke-width='2.55' stroke-linecap='round' stroke-linejoin='round' fill='none'/%3E%3Cline x1='10' y1='30' x2='24' y2='30' stroke='white' stroke-width='2.25' stroke-linecap='round'/%3E%3Cpath d='M29 23 C29 20.2 31.5 18 34.5 18 C37.5 18 40 19.5 40 22 C40 24.2 38 25.2 35.5 26 C32.5 27 29 28 29 31 C29 33.5 31.5 35.5 35 35.5 C37.5 35.5 40 34.2 40 32' stroke='%232D8F87' stroke-width='2.55' stroke-linecap='round' fill='none'/%3E%3C/g%3E%3C/svg%3E">
+</head>
+<body><main>
+<div class="eyebrow">APTUM · PRIVATE WORKSPACE</div>
+<h1>CRM access</h1>
+<p>Owner-only authentication check. Student records are not loaded on this page.</p>
+<form id="login" hidden>
+<label>Email<input id="email" type="email" autocomplete="username" required maxlength="320"></label>
+<label>Password<input id="password" type="password" autocomplete="current-password" required></label>
+<button id="submit" type="submit">Sign in</button>
+</form>
+<button id="logout" type="button" hidden>Sign out</button>
+<button id="retry" type="button" hidden>Retry connection</button>
+<p id="status" role="status" aria-live="polite">Checking secure connection…</p>
+</main></body></html>
