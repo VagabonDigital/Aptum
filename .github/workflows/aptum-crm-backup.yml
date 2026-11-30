@@ -1,0 +1,85 @@
+name: AptumCRM independent backup
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '23 8 * * *'
+permissions: {}
+concurrency:
+  group: aptum-crm-backup
+  cancel-in-progress: false
+jobs:
+  encrypted-snapshot:
+    if: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || vars.APTUM_BACKUP_ENABLED == 'true') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: AptumBackup
+    steps:
+      - name: Install backup utilities
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq age postgresql-client
+          command -v aws >/dev/null
+      - name: Export, validate, encrypt and store snapshot
+        shell: bash
+        env:
+          BACKUP_DSN: ${{ secrets.APTUM_BACKUP_DSN }}
+          PGSSLMODE: verify-full
+          PGSSLROOTCERT: /etc/ssl/certs/ca-certificates.crt
+          PGCONNECT_TIMEOUT: 15
+          BACKUP_RECIPIENT: ${{ vars.APTUM_BACKUP_RECIPIENT }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.APTUM_R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.APTUM_R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          R2_ENDPOINT: ${{ vars.APTUM_R2_ENDPOINT }}
+          R2_BUCKET: ${{ vars.APTUM_R2_BUCKET }}
+        run: |
+          set -euo pipefail
+          umask 077
+          : "${BACKUP_DSN:?Missing backup connection}"
+          case "$BACKUP_DSN" in postgresql://aptum_backup.jlxisljsttzenjsqmoau:*@aws-2-us-east-1.pooler.supabase.com:5432/postgres) ;; *) echo "Backup connection format or host is incorrect"; exit 1;; esac
+          export PGOPTIONS='-c default_transaction_read_only=on'
+          : "${BACKUP_RECIPIENT:?Missing age public recipient}"
+          : "${AWS_ACCESS_KEY_ID:?Missing R2 credential}"
+          : "${AWS_SECRET_ACCESS_KEY:?Missing R2 credential}"
+          : "${R2_ENDPOINT:?Missing R2 endpoint}"
+          : "${R2_BUCKET:?Missing private bucket}"
+          case "$R2_ENDPOINT" in https://*.r2.cloudflarestorage.com) ;; *) echo "Unexpected R2 endpoint"; exit 1;; esac
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          # One SQL statement gives a consistent MVCC snapshot. Never print plaintext.
+          psql "$BACKUP_DSN" -X -qAt -v ON_ERROR_STOP=1 >"$work/snapshot.json" 2>"$work/database-error.log" <<'SQL' || { if grep -qiE "certificate|SSL error|sslrootcert" "$work/database-error.log"; then echo "Database TLS certificate verification failed"; elif grep -qi "password authentication failed" "$work/database-error.log"; then echo "Database password authentication failed"; else echo "Database export failed"; fi; exit 1; }
+          select jsonb_build_object(
+            'format','aptum-crm-snapshot-v1',
+            'created_at',statement_timestamp(),
+            'owners',(select coalesce(jsonb_agg(to_jsonb(o) order by o.owner_id),'[]'::jsonb) from public.crm_owners o),
+            'students',(select coalesce(jsonb_agg(to_jsonb(s) order by s.id),'[]'::jsonb) from public.crm_students s),
+            'notes',(select coalesce(jsonb_agg(to_jsonb(n) order by n.id),'[]'::jsonb) from public.crm_notes n),
+            'settings',(select coalesce(jsonb_agg(to_jsonb(s) order by s.id),'[]'::jsonb) from public.crm_settings s),
+            'revisions',(select coalesce(jsonb_agg(to_jsonb(r) order by r.record_type,r.record_id,r.revision),'[]'::jsonb) from public.crm_revisions r)
+          ) where current_user='aptum_backup' and current_setting('transaction_read_only') = 'on';
+          SQL
+          python3 - "$work/snapshot.json" <<'PY'
+          import json, sys
+          try:
+              with open(sys.argv[1],encoding='utf-8') as f:
+                  d=json.load(f)
+              assert d['format']=='aptum-crm-snapshot-v1'
+              assert all(isinstance(d[k],list) for k in ('owners','students','notes','settings','revisions'))
+              assert len(d['owners'])==1
+              owner=d['owners'][0]['owner_id']
+              students={r['id'] for r in d['students']}
+              assert all(r['owner_id']==owner for k in ('students','notes','settings','revisions') for r in d[k])
+              assert all(n['student_id'] in students for n in d['notes'])
+              revisions={(r['record_type'],r['record_id'],r['revision']) for r in d['revisions']}
+              for key,table in [('students','crm_students'),('notes','crm_notes'),('settings','crm_settings')]:
+                  assert all((table,r['id'],r['revision']) in revisions for r in d[key])
+          except Exception:
+              raise SystemExit('Snapshot validation failed')
+          print('Snapshot structure and revision references validated')
+          PY
+          gzip -c "$work/snapshot.json" | age -r "$BACKUP_RECIPIENT" -o "$work/snapshot.json.gz.age"
+          object="daily/$(date -u +%Y-%m-%dT%H%M%SZ)-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.json.gz.age"
+          aws --endpoint-url "$R2_ENDPOINT" s3 cp "$work/snapshot.json.gz.age" "s3://$R2_BUCKET/$object" --only-show-errors --no-progress
+          aws --endpoint-url "$R2_ENDPOINT" s3 cp "s3://$R2_BUCKET/$object" "$work/verified.age" --only-show-errors --no-progress
+          cmp "$work/snapshot.json.gz.age" "$work/verified.age"
+          echo "Encrypted off-site snapshot uploaded and byte-for-byte verified."
