@@ -2566,7 +2566,7 @@
         <div class="form-divider"></div>
 
         <div class="sync-section-title">Data &amp; Recovery</div>
-        <div class="settings-data-grid"><button class="btn btn-outline btn-sm" onclick="exportJSON()">Download emergency copy</button></div>
+        <div class="settings-data-grid"><button class="btn btn-primary btn-sm" onclick="openRecovery()">Record Recovery</button><button class="btn btn-outline btn-sm" onclick="exportJSON()">Download emergency copy</button></div>
         <div class="form-hint mt8">Saved records and revisions live in Supabase. A downloaded copy is optional; independent automated backups are not yet configured.</div>
         <div class="form-divider"></div>
         <!-- Archived Notes -->
@@ -3938,6 +3938,13 @@ Full summary:
       openModal('settingsModal');
     }
     function closeSettings(){closeModal('settingsModal');}
+    function openRecovery(){
+      if(!ready)return;
+      if(unsaved()){showToast('Finish or preserve unsaved changes before opening recovery.','warning');return;}
+      window.location.assign('./recovery.html');
+    }
+    window.addEventListener('pageshow',event=>{if(event.persisted&&!unsaved())location.reload();});
+
 
     /* ── LANDING SCREENSAVER ─────────────────────────────────── */
     function renderHeroScreensaver() {
