@@ -3169,7 +3169,7 @@ Full summary:
 
       // Restore draft
       const draft = activeDraft(id);
-      if (draft) {
+      if (draft&&!isMobile) {
         expandNoteEditor();
         document.getElementById('noteInput').value = draft.body;
       } else {
@@ -3669,6 +3669,8 @@ Full summary:
 
     /* ── LESSON NOTES ───────────────────────────────────────── */
     function expandNoteEditor() {
+      if(!ready||isMobile)return;
+      if(drafts.get(currentStudentId)?.submitted&&pendingWrites()){showToast('Confirm the previous note save before starting another.','warning');return;}
       document.getElementById('addNoteCollapsed').style.display = 'none';
       document.getElementById('addNoteExpanded').style.display = 'block';
       document.getElementById('addNoteCard').classList.add('active');
@@ -3708,6 +3710,7 @@ Full summary:
     }
 
     function insertTemplate() {
+      if(!ready||isMobile||drafts.get(currentStudentId)?.submitted&&pendingWrites())return;
       const ta = document.getElementById('noteInput');
       ta.value = NOTE_TEMPLATE;
       expandNoteEditor();
