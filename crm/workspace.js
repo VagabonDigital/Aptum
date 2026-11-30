@@ -1156,6 +1156,9 @@ Full summary:
           <button class="btn btn-ghost btn-sm btn-icon" data-crm-click="archiveNote" data-crm-arg="${escHtml(n.id)}" title="Archive note">
             <svg width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><polyline points="21 8 21 21 3 21 3 8"/><rect x="1" y="3" width="22" height="5"/><line x1="10" y1="12" x2="14" y2="12"/></svg>
           </button>
+          <button type="button" class="btn btn-ghost btn-sm btn-icon note-delete-action" data-crm-click="deleteNote" data-crm-arg="${escHtml(n.id)}" title="Delete note" aria-label="Delete note">
+            <svg aria-hidden="true" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24"><path d="M3 6h18M8 6V4h8v2M5 6l1 15h12l1-15M10 10v7M14 10v7"/></svg>
+          </button>
         </div>
       </div>
       <div class="note-card-body">${bodyHtml}</div>
@@ -1247,7 +1250,7 @@ Full summary:
         <span style="font-size:12px;color:var(--muted);">${formatNoteDate(n.createdAt)}</span>
         <div style="display:flex;gap:6px;">
           <button class="btn btn-outline btn-sm" data-crm-click="restoreNote" data-crm-arg="${escHtml(n.id)}">Restore</button>
-          <button class="btn btn-danger btn-sm" data-crm-click="permanentDeleteNote" data-crm-arg="${escHtml(n.id)}">Delete</button>
+          <button class="btn btn-danger btn-sm" data-crm-click="deleteNote" data-crm-arg="${escHtml(n.id)}">Delete</button>
         </div>
       </div>
       <div style="font-size:13px;color:var(--navy);line-height:1.6;white-space:pre-wrap;max-height:100px;overflow:hidden;">${escHtml((n.body || '').slice(0, 300))}${n.body && n.body.length > 300 ? '…' : ''}</div>
@@ -1266,22 +1269,26 @@ Full summary:
 
     }
 
-    function permanentDeleteNote(noteId) {
-      if (isMobile) return;
+    function deleteNote(noteId) {
+      if (!ready || isMobile) return;
+      const studentId = currentStudentId;
+      const student = getStudent(studentId);
+      const note = student?.notes?.find(n => n.id === noteId);
+      if (!note) return;
       openConfirm(
-        'Move note to deleted records?',
-        'Remove this note from the archived list?',
-        'The note remains recoverable in the database.',
+        'Delete lesson note?',
+        note.archived ? 'Remove this note from the archive?' : 'Remove this note from the lesson history?',
+        'You can recover this note in Settings → Record Recovery.',
         () => {
-          const s = getStudent(currentStudentId);
-          if (!s) return;
-          s.notes = (s.notes || []).filter(n => n.id !== noteId);
+          if (!ready || isMobile || currentStudentId !== studentId) return;
+          const s = getStudent(studentId);
+          if (!s?.notes?.some(n => n.id === noteId)) return;
+          s.notes = s.notes.filter(n => n.id !== noteId);
           saveData(true);
           renderLessonNotes(s);
           renderArchivedNotes();
-          
         },
-        'Move to Deleted'
+        'Delete Note'
       );
     }
 
@@ -1592,7 +1599,7 @@ const crmActions=Object.freeze({
   "click:openNoteEdit":(event,el)=>{openNoteEdit(el.dataset.crmArg);},
   "click:archiveNote":(event,el)=>{archiveNote(el.dataset.crmArg);},
   "click:restoreNote":(event,el)=>{restoreNote(el.dataset.crmArg);},
-  "click:permanentDeleteNote":(event,el)=>{permanentDeleteNote(el.dataset.crmArg);},
+  "click:deleteNote":(event,el)=>{deleteNote(el.dataset.crmArg);},
 });
 for(const type of ["click","input","blur","keydown","focus","change","mousedown"]){
   document.addEventListener(type,event=>{
