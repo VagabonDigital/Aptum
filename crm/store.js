@@ -9,7 +9,7 @@ function createCrmStore(client,ownerId) {
   if(!uuid.test(ownerId))throw new Error("An authorised owner is required.");
   function fail(code,message){return Object.assign(new Error(message),{code});}
   function check(result){
-    if(result.error)throw fail(result.error.code==="40001"?"conflict":"database",result.error.code==="40001"?"Record changed on another device. Reload before saving.":"Database operation could not be confirmed.");
+    if(result.error){const code=result.error.code;throw Object.assign(fail(code==="40001"||code==="23505"?"conflict":"database",code==="40001"||code==="23505"?"Record changed on another device. Reload before saving.":"Database operation could not be confirmed."),{definite:/^(22|23|40|42)[0-9A-Z]{3}$/.test(code||"")});}
     return result.data;
   }
   function schema(kind){if(!Object.hasOwn(schemas,kind))throw fail("invalid","Unknown record type.");return schemas[kind];}
@@ -47,30 +47,77 @@ function createCrmStore(client,ownerId) {
     await ensureOwner();
     return {students,notes,settings:settings[0]??null};
   }
+  // A write may commit even when its acknowledgement is lost.
+  const pending=new Map();
+  function equal(a,b){
+    if(a===b)return true;
+    if(!a||!b||typeof a!=="object"||typeof b!=="object"||Array.isArray(a)!==Array.isArray(b))return false;
+    const keys=Object.keys(a);return keys.length===Object.keys(b).length&&keys.every(k=>Object.hasOwn(b,k)&&equal(a[k],b[k]));
+  }
+  function fieldEqual(k,a,b){
+    return (k==="lesson_at"||k==="deleted_at")&&a&&b?Date.parse(a)===Date.parse(b):equal(a,b);
+  }
+  function matches(row,body){return Object.entries(body).every(([k,v])=>fieldEqual(k,row[k],v));}
+  function conflict(){return fail("conflict","Record changed or is unavailable. Reload before saving.");}
+  async function reconcile(op){
+    await ensureOwner();
+    const row=check(await client.from(op.table).select("*").eq("id",op.id).eq("owner_id",ownerId).maybeSingle());
+    if(!row){if(op.version===0)return null;throw conflict();}
+    if(row.id!==op.id||row.owner_id!==ownerId)throw fail("auth","Record owner mismatch.");
+    if(op.version>0&&Number(row.revision)===op.version)return null;
+    if(Number(row.revision)!==op.version+1||!matches(row,op.body))throw conflict();
+    if(op.version===0){if(row.deleted_at!=null)throw conflict();return row;}
+    const prior=check(await client.from("crm_revisions").select("snapshot").eq("owner_id",ownerId).eq("record_type",op.table).eq("record_id",op.id).eq("revision",op.version).maybeSingle());
+    if(!prior?.snapshot||prior.snapshot.id!==op.id||prior.snapshot.owner_id!==ownerId||Number(prior.snapshot.revision)!==op.version)throw conflict();
+    const expected={...prior.snapshot,...op.body,revision:op.version+1};
+    const keys=Object.keys(expected).filter(k=>k!=="updated_at");
+    if(keys.length!==Object.keys(row).filter(k=>k!=="updated_at").length||!keys.every(k=>fieldEqual(k,row[k],expected[k])))throw conflict();
+    return row;
+  }
+  async function mutate(op,write){
+    const key=op.table+":"+op.id;
+    const previous=pending.get(key);
+    if(previous){
+      if(previous.version!==op.version||!equal(previous.body,op.body))throw conflict();
+      const recovered=await reconcile(previous);
+      if(recovered){pending.delete(key);return recovered;}
+    }
+    pending.set(key,op);
+    try{
+      const row=await write();
+      if(!row){pending.delete(key);throw conflict();}
+      if(row.id!==op.id||row.owner_id!==ownerId||Number(row.revision)!==op.version+1||!matches(row,op.body))throw fail("unconfirmed","Write was not confirmed.");
+      pending.delete(key);return row;
+    }catch(error){
+      if(!pending.has(key))throw error;
+      // Known database rejections cannot have committed.
+      if(error.definite){pending.delete(key);throw error;}
+      // If read-back also fails, retain the exact intent for the next retry.
+      const recovered=await reconcile(op);
+      if(recovered){pending.delete(key);return recovered;}
+      if(error.code==="conflict"){pending.delete(key);throw error;}
+      throw error;
+    }
+  }
   async function create(kind,fields){
     const s=schema(kind),body=payload(fields,s.insert);
     assertId(body.id);
     await ensureOwner();
-    const row=check(await client.from(s.table).insert(body).select("*").single());
-    if(!row||row.id!==body.id||row.owner_id!==ownerId||Number(row.revision)!==1)throw fail("unconfirmed","Creation was not confirmed.");
-    return row;
+    return mutate({table:s.table,id:body.id,version:0,body},async()=>check(await client.from(s.table).insert(body).select("*").single()));
   }
   async function update(kind,id,expectedRevision,fields){
     const s=schema(kind),body=payload(fields,s.update);assertId(id);
     if(!Number.isSafeInteger(expectedRevision)||expectedRevision<1||expectedRevision===Number.MAX_SAFE_INTEGER||!Object.keys(body).length)throw fail("invalid","Invalid record version or empty update.");
     await ensureOwner();
-    const row=check(await client.from(s.table).update({...body,revision:expectedRevision+1}).eq("id",id).eq("owner_id",ownerId).eq("revision",expectedRevision).select("*").maybeSingle());
-    if(!row)throw fail("conflict","Record changed or is unavailable. Reload before saving.");
-    if(row.id!==id||row.owner_id!==ownerId||Number(row.revision)!==expectedRevision+1)throw fail("unconfirmed","Update was not confirmed.");
-    return row;
+    return mutate({table:s.table,id,version:expectedRevision,body},async()=>check(await client.from(s.table).update({...body,revision:expectedRevision+1}).eq("id",id).eq("owner_id",ownerId).eq("revision",expectedRevision).select("*").maybeSingle()));
   }
   async function history(kind,id){
     const s=schema(kind);assertId(id);await ensureOwner();
     const rows=await listRows("crm_revisions",{record_type:s.table,record_id:id},"revision");
     await ensureOwner();return rows;
   }
-  function trash(kind,id,revision){if(kind==="settings")throw fail("invalid","Settings cannot be deleted.");return update(kind,id,revision,{deleted_at:new Date().toISOString()});}
+  function trash(kind,id,revision){if(kind==="settings")throw fail("invalid","Settings cannot be deleted.");const prior=pending.get(schema(kind).table+":"+id);return update(kind,id,revision,{deleted_at:prior?.version===revision&&prior.body.deleted_at?prior.body.deleted_at:new Date().toISOString()});}
   function restore(kind,id,revision){if(kind==="settings")throw fail("invalid","Settings cannot be deleted.");return update(kind,id,revision,{deleted_at:null});}
-  return Object.freeze({load,create,update,history,trash,restore});
+  return Object.freeze({load,create,update,history,trash,restore,hasPendingWrites:()=>pending.size>0});
 }
 export { createCrmStore };
