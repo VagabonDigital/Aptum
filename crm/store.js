@@ -3,6 +3,7 @@ function createCrmStore(client,ownerId) {
   const schemas={
     students:{table:"crm_students",insert:["id","name","status","module","section","pinned_note","coaching_profile","next_lesson"],update:["name","status","module","section","pinned_note","coaching_profile","next_lesson","deleted_at"]},
     notes:{table:"crm_notes",insert:["id","student_id","body","archived","lesson_at"],update:["body","archived","lesson_at","deleted_at"]},
+    drafts:{table:"crm_drafts",insert:["id","body","note_id","lesson_at"],update:["body","note_id","lesson_at"]},
     settings:{table:"crm_settings",insert:["id","preferences"],update:["preferences"]}
   };
   const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -43,9 +44,9 @@ function createCrmStore(client,ownerId) {
   }
   async function load(){
     await ensureOwner();
-    const [students,notes,settings]=await Promise.all([listRows("crm_students"),listRows("crm_notes"),listRows("crm_settings")]);
+    const [students,notes,settings,drafts]=await Promise.all([listRows("crm_students"),listRows("crm_notes"),listRows("crm_settings"),listRows("crm_drafts")]);
     await ensureOwner();
-    return {students,notes,settings:settings[0]??null};
+    return {students,notes,drafts,settings:settings[0]??null};
   }
   // A write may commit even when its acknowledgement is lost.
   const pending=new Map();
@@ -67,6 +68,8 @@ function createCrmStore(client,ownerId) {
     if(op.version>0&&Number(row.revision)===op.version)return null;
     if(Number(row.revision)!==op.version+1||!matches(row,op.body))throw conflict();
     if(op.version===0){if(row.deleted_at!=null)throw conflict();return row;}
+    // Draft updates always supply all mutable fields; no historical revisions are needed.
+    if(op.table==="crm_drafts")return row;
     const prior=check(await client.from("crm_revisions").select("snapshot").eq("owner_id",ownerId).eq("record_type",op.table).eq("record_id",op.id).eq("revision",op.version).maybeSingle());
     if(!prior?.snapshot||prior.snapshot.id!==op.id||prior.snapshot.owner_id!==ownerId||Number(prior.snapshot.revision)!==op.version)throw conflict();
     const expected={...prior.snapshot,...op.body,revision:op.version+1};
@@ -107,6 +110,7 @@ function createCrmStore(client,ownerId) {
   }
   async function update(kind,id,expectedRevision,fields){
     const s=schema(kind),body=payload(fields,s.update);assertId(id);
+    if(kind==="drafts"&&!s.update.every(k=>Object.hasOwn(body,k)))throw fail("invalid","Draft updates require the complete draft.");
     if(!Number.isSafeInteger(expectedRevision)||expectedRevision<1||expectedRevision===Number.MAX_SAFE_INTEGER||!Object.keys(body).length)throw fail("invalid","Invalid record version or empty update.");
     await ensureOwner();
     return mutate({table:s.table,id,version:expectedRevision,body},async()=>check(await client.from(s.table).update({...body,revision:expectedRevision+1}).eq("id",id).eq("owner_id",ownerId).eq("revision",expectedRevision).select("*").maybeSingle()));
@@ -116,8 +120,8 @@ function createCrmStore(client,ownerId) {
     const rows=await listRows("crm_revisions",{record_type:s.table,record_id:id},"revision");
     await ensureOwner();return rows;
   }
-  function trash(kind,id,revision){if(kind==="settings")throw fail("invalid","Settings cannot be deleted.");const prior=pending.get(schema(kind).table+":"+id);return update(kind,id,revision,{deleted_at:prior?.version===revision&&prior.body.deleted_at?prior.body.deleted_at:new Date().toISOString()});}
-  function restore(kind,id,revision){if(kind==="settings")throw fail("invalid","Settings cannot be deleted.");return update(kind,id,revision,{deleted_at:null});}
+  function trash(kind,id,revision){if(kind==="settings"||kind==="drafts")throw fail("invalid","Record cannot be deleted.");const prior=pending.get(schema(kind).table+":"+id);return update(kind,id,revision,{deleted_at:prior?.version===revision&&prior.body.deleted_at?prior.body.deleted_at:new Date().toISOString()});}
+  function restore(kind,id,revision){if(kind==="settings"||kind==="drafts")throw fail("invalid","Record cannot be deleted.");return update(kind,id,revision,{deleted_at:null});}
   return Object.freeze({load,create,update,history,trash,restore,hasPendingWrites:()=>pending.size>0});
 }
 export { createCrmStore };
